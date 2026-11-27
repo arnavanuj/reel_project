@@ -56,6 +56,8 @@ html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"]
 .st-key-rec [data-testid="stAudioInput"] > div {{height:44px !important; overflow:hidden;}}
 .st-key-rec [data-testid="stAudioInput"] > div > div {{max-height:44px;}}
 .st-key-rec [data-testid="stAudioInput"] > div > div:not([data-testid]) > div:not([data-testid]) {{height:44px !important;}}
+.st-key-del button {{border:1px solid {RED}; color:{RED}; background:#fff;}}
+.st-key-del button p {{color:{RED} !important;}}
 .why {{color:{RED}; font-weight:600; text-align:center; margin-top:-0.4rem;}}
 .quota {{text-align:center; color:#3c4043; font-size:0.95rem;}}
 </style>""", unsafe_allow_html=True)
@@ -135,11 +137,23 @@ if ss.quota is None and API:
 
 st.markdown("## Refine My Speech")
 
+ss.setdefault("clip_n", 0)
+
+
+def delete_clip():
+    """Forget the recording or upload: new widget keys give empty widgets."""
+    ss.clip_n += 1
+    ss.src, ss.result = None, None
+
+
 with st.container(key="rec"):
-    recorded = st.audio_input("● Record (click anywhere in the box to start)", key="mic")
-# Clicking anywhere on the record box starts recording, like the upload box opens the file browser.
+    recorded = st.audio_input("● Record: speak at least 8 to 10 sentences in English, about anything. "
+                              "Recording stops by itself at 30 seconds.", key=f"mic_{ss.clip_n}")
+del_slot = st.empty()
+# Clicking anywhere on the record box starts recording, and recording stops by itself at 30 seconds.
 components.html("""<script>
 const doc = window.parent.document;
+const LIMIT = 30;
 function hook() {
   const box = doc.querySelector('.st-key-rec [data-testid="stAudioInput"]');
   if (!box || box.dataset.hooked) return;
@@ -151,15 +165,26 @@ function hook() {
     if (btn) btn.click();
   });
 }
+function autoStop() {
+  const stop = doc.querySelector('.st-key-rec button[aria-label="Stop recording"]');
+  const tc = doc.querySelector('.st-key-rec [data-testid="stAudioInputWaveformTimeCode"]');
+  if (!stop || !tc) return;
+  const m = tc.textContent.trim().match(/(\\d+):(\\d+)/);
+  if (m && (+m[1]) * 60 + (+m[2]) >= LIMIT) stop.click();
+}
 hook(); new MutationObserver(hook).observe(doc.body, {childList: true, subtree: true});
+setInterval(autoStop, 200);
 </script>""", height=0)
-uploaded = st.file_uploader("or upload a file (up to 15 MB)", type=["wav", "mp3", "m4a", "ogg", "webm"])
+uploaded = st.file_uploader("or upload a file (up to 15 MB)", type=["wav", "mp3", "m4a", "ogg", "webm"], key=f"up_{ss.clip_n}")
 src = recorded or uploaded
 audio = src.getvalue() if src else None
 audio_type = (getattr(src, "type", None) or "audio/wav") if src else None
 sig = hashlib.sha1(audio).hexdigest() if audio else None
 if sig != ss.src:  # new recording: start over
     ss.src, ss.result = sig, None
+if audio:
+    del_slot.button("🗑 Delete this clip", key="del", on_click=delete_clip,
+                    help="Removes the recording or upload from this page without cleaning it.")
 
 consent = st.checkbox("This clip is used for processing through Streamlit and the model, then discarded. Nothing gets stored.")
 
