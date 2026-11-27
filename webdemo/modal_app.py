@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 PROTO = HERE.parent  # speech-prototype/
 
 APP_NAME = "voice-edit-demo"
-PLANNER_MODEL = os.environ.get("PLANNER_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+PLANNER_MODEL = os.environ.get("PLANNER_MODEL", "Qwen/Qwen3-8B")
 WHISPER_MODEL = "small.en"
 PER_VISITOR = int(os.environ.get("DAILY_PER_VISITOR", "3"))
 TOTAL_PER_DAY = int(os.environ.get("DAILY_TOTAL", "20"))
@@ -52,7 +52,7 @@ gpu_image = (
     modal.Image.debian_slim(python_version=PY)
     .apt_install("ffmpeg", "git")
     .pip_install_from_requirements(str(PROTO / "requirements.txt"))
-    .pip_install("transformers>=4.45", "accelerate", "fastapi[standard]")
+    .pip_install("transformers>=4.51", "accelerate", "fastapi[standard]")
     .env({"LD_LIBRARY_PATH": f"{SITE}/nvidia/cudnn/lib:{SITE}/nvidia/cublas/lib",
           "HF_HUB_DISABLE_TELEMETRY": "1", "PLANNER_MODEL": PLANNER_MODEL})
     .run_function(_download_models)
@@ -113,13 +113,28 @@ class Pipeline:
         self.cold = True
         print(f"models loaded in {self.load_s}s")
 
+    def _generate(self, msgs, sample=False, max_new_tokens=500):
+        ids = self.tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt",
+                                           enable_thinking=False).to("cuda")  # Qwen3: answer directly
+        kw = {"do_sample": True, "temperature": 0.3, "top_p": 0.9} if sample else {"do_sample": False}
+        out = self.llm.generate(ids, max_new_tokens=max_new_tokens, **kw)
+        return self.tok.decode(out[0][ids.shape[1]:], skip_special_tokens=True).strip()
+
     def _llm_plan(self, words):
+        """Text-first: the LLM writes the cleaned transcript, the plan is the word diff against the
+        original. A plan that cuts inside sentences or adds too much is rejected and retried once;
+        if both tries fail, only fillers and repeated words are cut (always safe)."""
         import planner
-        msgs = planner.build_messages(words)
-        ids = self.tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt").to("cuda")
-        out = self.llm.generate(ids, max_new_tokens=400, do_sample=False)
-        text = self.tok.decode(out[0][ids.shape[1]:], skip_special_tokens=True)
-        return planner.parse_json(text), text
+        msgs = planner.build_text_messages(words)
+        log = []
+        for attempt in range(2):
+            text = self._generate(msgs, sample=attempt > 0)
+            plan = planner.sanitize(planner.plan_from_text(words, text), words)
+            why = planner.check_plan(words, plan)
+            log.append({"text": text, "rejected": why})
+            if why is None:
+                return plan, log
+        return planner.filler_only_plan(words), log
 
     def _prepare(self, audio_bytes: bytes, tmp: Path) -> Path:
         import subprocess
@@ -131,7 +146,7 @@ class Pipeline:
         return clip
 
     @modal.method()
-    def run(self, audio_bytes: bytes, mode: str = "clean", words: list | None = None, corrected: str = "") -> dict:
+    def run(self, audio_bytes: bytes, mode: str = "clean", words: list | None = None, corrected: str = "", slim: bool = False) -> dict:
         """mode: 'clean' (LLM plan), 'correct' (plan from the user's text), 'transcribe' (dictation)."""
         import base64
         import json
@@ -172,8 +187,11 @@ class Pipeline:
                 plan = planner.sanitize(planner.plan_from_text(words, corrected), words)
             else:
                 plan, raw_llm = self._llm_plan(words)
-                plan = planner.sanitize(plan, words)
             t_plan = time.time() - t0 - t_words
+            if mode == "plan":  # internal test mode: plan only, no audio
+                return {"plan": plan, "planner_log": raw_llm, "changes": planner.describe(words, plan),
+                        "final": " ".join(("[%s]" % p["text"]) if p["added"] else p["text"] for p in planner.final_words(words, plan)),
+                        "timing": {"transcribe_s": round(t_words, 1), "plan_s": round(t_plan, 1), "cold_start": cold}}
             (out / "plan.json").write_text(json.dumps(plan))
 
             if any(plan.values()):
@@ -191,7 +209,7 @@ class Pipeline:
                 "pieces": pieces,
                 "changes": planner.describe(words, plan),
                 "original_text": " ".join(w["raw"] for w in words),
-                "edited_wav_b64": base64.b64encode(edited).decode(),
+                "edited_wav_b64": "" if slim else base64.b64encode(edited).decode(),  # slim: timing tests only
                 "timing": {"transcribe_s": round(t_words, 1), "plan_s": round(t_plan, 1), "total_s": round(total, 1),
                            "cold_start": cold, "model_load_s": self.load_s if cold else 0},
             }
@@ -216,7 +234,7 @@ def _left(visitor: str) -> dict:
     return {"left": left, "limit": PER_VISITOR, "total_left": max(0, TOTAL_PER_DAY - used_t), "day": day}
 
 
-@app.function(image=web_image, secrets=[secret], timeout=330, scaledown_window=30)
+@app.function(image=web_image, secrets=[secret], timeout=600, scaledown_window=30)
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app(label="voice-edit-api")
 def api():

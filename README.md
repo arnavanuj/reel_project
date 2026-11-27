@@ -12,7 +12,7 @@ This is a research prototype and a one-week public demo, not a product.
 recording (≤ 30 s)
   → Silero VAD + Whisper (word timestamps, fillers kept)
   → WhisperX forced alignment (exact word edges)
-  → edit plan: delete / replace / insert, written by a small LLM (Qwen2.5-7B-Instruct)
+  → edit plan: delete / replace / insert, written by a small LLM (Qwen3-8B; it writes the cleaned text and the edit is the word diff, checked for cuts inside sentences)
   → cuts at the quietest point between words
   → new words voiced by F5-TTS, cloned from the speaker's own audio around the edit
   → seam matching: pitch ramp (PSOLA), tempo, tone colour, loudness curve
@@ -76,4 +76,4 @@ The page sends only a keyed hash of the visitor's IP to the backend, never the I
 
 Only process a voice whose owner agreed; the demo asks for consent before every run.
 F5-TTS pretrained weights are CC-BY-NC (non-commercial). Whisper, WhisperX and Silero VAD are MIT / BSD.
-Qwen2.5-7B-Instruct is Apache-2.0.
+Qwen3-8B is Apache-2.0.

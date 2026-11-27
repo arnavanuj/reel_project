@@ -191,3 +191,75 @@ def describe(words: list[dict], plan: dict) -> list[str]:
         where = f"before \"{words[ins['before']]['raw']}\"" if ins["before"] < len(words) else "at the end"
         lines.append(f"Added \"{ins['text']}\" {where} (in your cloned voice)")
     return lines or ["No changes: the speech was already clean."]
+
+
+# ---------------------------------------------------------------------------------------------
+# Text-first planning (used by the demo): the LLM writes the cleaned transcript, and the plan is
+# derived by diffing it against the original words. Models are much better at writing a clean
+# sentence than at picking word numbers, and the diff can never cut in the middle of a phrase
+# the model kept.
+# ---------------------------------------------------------------------------------------------
+SYSTEM_TEXT = """You clean up the transcript of a short spoken clip so it reads as complete, sensible speech, using the speaker's OWN words.
+Rules:
+1. Remove fillers (um, uh, and the speaker's filler habits like "you know", "like", "okay", "so" when used as filler), repeated words, false starts, abandoned fragments, and self-corrections (keep only the corrected version).
+2. Keep every other word exactly as spoken, in the same order. Do not paraphrase, do not reorder, do not fix grammar that is already understandable.
+3. You may ADD at most a few short words (never more than 6 in one place) only where a sentence would otherwise be broken. Never add facts, names, opinions or topics the speaker did not say.
+4. If a fragment's meaning is unclear, delete the whole fragment rather than guess. Never delete single words from the middle of a sentence you keep.
+5. Every sentence you output must be complete and grammatical on its own.
+Answer with the cleaned transcript only, nothing else."""
+
+EXAMPLES_TEXT = [
+    ("Okay, so there is a topic. Classrooms should not be allowed to have pets. So, in favor of this, uh, if you have pets, "
+     "then it's going to make the classroom a mess. Un tidy, they are going to make sounds so difficult for students to study. "
+     "And, uh, I think what I told was, uh, not in favor. Okay, confusing. No, the point against it, sorry.",
+     "so there is a topic. Classrooms should not be allowed to have pets. So, against having pets, if you have pets, then "
+     "it's going to make the classroom a mess. Un tidy, they are going to make sounds so it's difficult for students to study."),
+    ("Um, so yesterday I, I went to the, the market and, you know, I was, I wanted to buy, like, some fruit but the, uh, "
+     "they were closed. And then, um, the the bus was late so I, I just went home.",
+     "Yesterday I went to the market and I wanted to buy some fruit but they were closed. And then the bus was late so I just went home."),
+]
+
+
+def build_text_messages(words: list[dict]) -> list[dict]:
+    msgs = [{"role": "system", "content": SYSTEM_TEXT}]
+    for a, b in EXAMPLES_TEXT:
+        msgs += [{"role": "user", "content": a}, {"role": "assistant", "content": b}]
+    msgs.append({"role": "user", "content": " ".join(w["raw"] for w in words)})
+    return msgs
+
+
+def check_plan(words: list[dict], plan: dict) -> str | None:
+    """Reason to reject a plan, or None if it is acceptable."""
+    n = len(words)
+    new = [len(x["text"].split()) for x in plan.get("replace", []) + plan.get("insert", [])]
+    if any(k > MAX_NEW_WORDS_PER_ITEM for k in new):
+        return "too many new words in one place"
+    if sum(new) > MAX_NEW_WORDS_TOTAL:
+        return "too many new words overall"
+    cut = sum(b - a + 1 for a, b in plan.get("delete", [])) + sum(r["to"] - r["from"] + 1 for r in plan.get("replace", []))
+    if cut > 0.7 * n:
+        return "would cut most of the recording"
+    # A cut that starts after a word with no punctuation and ends on a word with no punctuation joins two
+    # half-sentences. One or two can be a real restart; more is the signature of a garbled edit.
+    soft = FILLERS_SURE | {"like", "so", "okay", "yeah", "and", "but", "i"}
+    mid = 0
+    for a, b in plan.get("delete", []):
+        span = words[a:b + 1]
+        if all(norm(w["raw"]) in soft for w in span):
+            continue
+        if all(i > 0 and norm(words[i]["raw"]) == norm(words[i - 1]["raw"]) for i in range(a, b + 1)):
+            continue
+        before_open = a > 0 and not re.search(r"[.,!?;:]$", words[a - 1]["raw"])
+        end_open = not re.search(r"[.,!?;:]$", words[b]["raw"])
+        if before_open and end_open and b + 1 < n:
+            mid += 1
+    if mid > 2:
+        return f"{mid} cuts inside sentences"
+    return None
+
+
+def filler_only_plan(words: list[dict]) -> dict:
+    """Safe fallback: cut sure fillers and immediate word repeats only."""
+    idx = [i for i, w in enumerate(words) if norm(w["raw"]) in FILLERS_SURE
+           or (i > 0 and norm(w["raw"]) == norm(words[i - 1]["raw"]))]
+    return {"delete": _runs(idx), "replace": [], "insert": []}

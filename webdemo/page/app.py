@@ -81,7 +81,7 @@ def clean(audio: bytes) -> dict | None:
 
     def work():
         try:
-            box["r"] = requests.post(f"{API}/run", headers=HEADERS, timeout=330,
+            box["r"] = requests.post(f"{API}/run", headers=HEADERS, timeout=600,
                                      json={"mode": "clean", "audio_b64": base64.b64encode(audio).decode()})
         except requests.RequestException as e:
             box["e"] = e
@@ -89,12 +89,12 @@ def clean(audio: bytes) -> dict | None:
     t = threading.Thread(target=work, daemon=True)
     t.start()
     bar = st.progress(0, text="Uploading your clip...")
-    steps = [(5, "Waking up the server..."), (20, "Listening to your speech..."), (35, "Finding fillers and false starts..."),
-             (55, "Voicing missing words in your voice..."), (75, "Smoothing the joins..."), (90, "Almost done...")]
+    steps = [(3, "Working on your speech (the first clean of the day also starts the GPU, which takes a few minutes)..."),
+             (240, "Almost done...")]
     start = time.time()
     while t.is_alive():
         el = time.time() - start
-        pct = min(95, int(el / 90 * 100))  # paced for ~90 s, holds at 95 % until the answer arrives
+        pct = min(95, int(el / 240 * 100))  # paced for a cold start (~4 min); a warm run finishes early
         label = next((txt for s, txt in reversed(steps) if el >= s), "Uploading your clip...")
         bar.progress(pct, text=label)
         time.sleep(0.5)
@@ -134,8 +134,7 @@ sig = hashlib.sha1(audio).hexdigest() if audio else None
 if sig != ss.src:  # new recording: start over
     ss.src, ss.result = sig, None
 
-consent = st.checkbox("This clip is used only for processing. It is passed through Streamlit and Modal, "
-                      "then discarded. Nothing is stored.")
+consent = st.checkbox("This clip is used for processing through Streamlit and the model, then discarded. Nothing gets stored.")
 
 q = ss.quota
 left = q["left"] if q else None
@@ -143,6 +142,7 @@ done = ss.result is not None
 blocked = (audio is None) or (not consent) or (left is not None and left <= 0) or (not API)
 clicked = st.button("✓ Cleaned" if done else "Clean my speech", key="clean_done" if done else "clean",
                     use_container_width=True, disabled=blocked and not done)
+st.caption("The first clean can take up to about 5 minutes while the GPU starts up. After that, each clean takes about 20 seconds.")
 if clicked and not done:
     res = clean(audio)
     if res:
@@ -168,4 +168,3 @@ a2.markdown("**Edited**")
 if ss.result:
     a2.audio(base64.b64decode(ss.result["edited_wav_b64"]), format="audio/wav")
 
-st.caption("Demo for testing only. Use only your own voice.")
