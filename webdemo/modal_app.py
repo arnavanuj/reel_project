@@ -243,11 +243,22 @@ def api():
     import re
     import threading
 
-    from fastapi import FastAPI, Header, HTTPException
-    from pydantic import BaseModel
+    from fastapi import Body, FastAPI, Header, HTTPException
+
+    from fastapi import Request
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
 
     web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     lock = threading.Lock()
+
+    @web.exception_handler(RequestValidationError)
+    async def bad_body(request: Request, exc: RequestValidationError):
+        # Log only the shape of the problem (never the audio) so failures can be diagnosed.
+        errs = [{"type": e.get("type"), "loc": list(e.get("loc", []))} for e in exc.errors()]
+        print("422", request.url.path, "content-length", request.headers.get("content-length"),
+              "content-type", request.headers.get("content-type"), errs)
+        return JSONResponse(status_code=422, content={"detail": f"The request could not be read ({errs[0]['type'] if errs else 'unknown'})."})
 
     def check(key: str | None, visitor: str | None) -> str:
         if not key or not hmac.compare_digest(key, os.environ["DEMO_KEY"]):
@@ -256,11 +267,8 @@ def api():
             raise HTTPException(400, "bad visitor id")
         return visitor
 
-    class Job(BaseModel):
-        mode: str = "clean"
-        audio_b64: str
-        words: list | None = None
-        corrected: str = ""
+    # Plain dict body: with `from __future__ import annotations` FastAPI can't resolve a model class
+    # defined inside this function, and would wrongly expect it as a query parameter (every POST got 422).
 
     @web.get("/health")
     def health():
@@ -271,13 +279,25 @@ def api():
         return _left(check(x_demo_key, x_visitor))
 
     @web.post("/run")
-    def run(job: Job, x_demo_key: str | None = Header(None), x_visitor: str | None = Header(None)):
+    def run(job: dict = Body(...), x_demo_key: str | None = Header(None), x_visitor: str | None = Header(None)):
         visitor = check(x_demo_key, x_visitor)
-        if job.mode not in ("clean", "correct", "transcribe"):
+        mode, words, corrected = job.get("mode", "clean"), job.get("words"), job.get("corrected") or ""
+        if mode not in ("clean", "correct", "transcribe"):
             raise HTTPException(400, "bad mode")
-        audio = base64.b64decode(job.audio_b64)
+        if not isinstance(job.get("audio_b64"), str) or (words is not None and not isinstance(words, list)) or not isinstance(corrected, str):
+            raise HTTPException(400, "bad request")
+        try:
+            audio = base64.b64decode(job["audio_b64"], validate=True)
+        except ValueError:
+            raise HTTPException(400, "bad audio")
         if len(audio) > 16_000_000:
             raise HTTPException(413, "file too large")
+        info = {"bytes": len(audio), "magic": audio[:4].hex()}
+        if audio[:4] == b"RIFF" and len(audio) >= 44:
+            import struct
+            ch, rate, _, _, bits = struct.unpack("<HIIHH", audio[22:36])
+            info.update(channels=ch, rate=rate, bits=bits, header_s=round((len(audio) - 44) / max(1, rate * ch * bits // 8), 1))
+        print("run", mode, info)  # sizes only, never content
         day = _today()
         kv, kt = f"v:{day}:{visitor}", f"t:{day}"
         with lock:  # reserve one request before the GPU starts (refunded if the run fails)
@@ -287,7 +307,7 @@ def api():
             limits[kv] = limits.get(kv, 0) + 1
             limits[kt] = limits.get(kt, 0) + 1
         try:
-            res = Pipeline().run.remote(audio, job.mode, job.words, job.corrected)
+            res = Pipeline().run.remote(audio, mode, words, corrected)
         except Exception as e:
             res = {"error": "Processing failed. Please try again.", "detail": type(e).__name__}
         if "error" in res:

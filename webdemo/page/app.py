@@ -115,7 +115,11 @@ def clean(audio: bytes) -> dict | None:
         st.error(r.json().get("detail", "Daily limit reached."))
         return None
     if not r.ok:
-        st.error("Something went wrong on the server. Please try again.")
+        try:
+            detail = r.json().get("detail")
+        except ValueError:
+            detail = None
+        st.error(f"Something went wrong on the server (code {r.status_code}). " + (f"{detail} " if isinstance(detail, str) else "") + "Please try again.")
         return None
     res = r.json()
     if res.get("quota"):
@@ -203,6 +207,14 @@ a1, a2 = st.columns(2)
 a1.markdown("**Hear your original speech**")
 if audio:
     a1.audio(audio, format=audio_type)  # played as recorded/uploaded, no conversion
+    if audio[:4] == b"RIFF":  # the true length from the WAV header, since some players misreport it
+        try:
+            import io, wave
+            with wave.open(io.BytesIO(audio)) as w:
+                secs = w.getnframes() / w.getframerate()
+            a1.caption(f"Length: {int(secs) // 60}:{int(secs) % 60:02d}")
+        except Exception:
+            pass
 a2.markdown("**Hear your refined speech**")
 if ss.result:
     a2.audio(base64.b64decode(ss.result["edited_wav_b64"]), format="audio/wav")
