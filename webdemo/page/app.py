@@ -18,6 +18,7 @@ import time
 
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(page_title="Refine My Speech", page_icon="🎙️", layout="centered")
 
@@ -50,6 +51,12 @@ html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"]
 .st-key-clean_done button p {{color:#fff !important;}}
 .st-key-rec [data-testid="stAudioInput"] {{border:2px solid {RED}; border-radius:12px; background:#fff;}}
 .st-key-rec svg {{fill:{RED}; color:{RED};}}
+.st-key-rec [data-testid="stAudioInput"] > div {{min-height:0 !important; padding-top:2px !important; padding-bottom:2px !important;}}
+.st-key-rec [data-testid="stAudioInput"] {{cursor:pointer;}}
+.st-key-rec [data-testid="stAudioInput"] > div {{height:44px !important; overflow:hidden;}}
+.st-key-rec [data-testid="stAudioInput"] > div > div {{max-height:44px;}}
+.st-key-rec [data-testid="stAudioInput"] > div > div:not([data-testid]) > div:not([data-testid]) {{height:44px !important;}}
+.why {{color:{RED}; font-weight:600; text-align:center; margin-top:-0.4rem;}}
 .quota {{text-align:center; color:#3c4043; font-size:0.95rem;}}
 </style>""", unsafe_allow_html=True)
 
@@ -125,8 +132,24 @@ if ss.quota is None and API:
 st.markdown("## Refine My Speech")
 
 with st.container(key="rec"):
-    recorded = st.audio_input("● Record", key="mic")
-uploaded = st.file_uploader("or upload a file", type=["wav", "mp3", "m4a", "ogg", "webm"])
+    recorded = st.audio_input("● Record (click anywhere in the box to start)", key="mic")
+# Clicking anywhere on the record box starts recording, like the upload box opens the file browser.
+components.html("""<script>
+const doc = window.parent.document;
+function hook() {
+  const box = doc.querySelector('.st-key-rec [data-testid="stAudioInput"]');
+  if (!box || box.dataset.hooked) return;
+  box.dataset.hooked = "1";
+  box.addEventListener("click", (e) => {
+    if (e.target.closest("button, audio, a, input")) return;
+    if (box.querySelector('button[aria-label="Play"], button[aria-label="Pause"]')) return;  // a clip exists: leave the player alone
+    const btn = box.querySelector('button[aria-label*="ecord"]');
+    if (btn) btn.click();
+  });
+}
+hook(); new MutationObserver(hook).observe(doc.body, {childList: true, subtree: true});
+</script>""", height=0)
+uploaded = st.file_uploader("or upload a file (up to 15 MB)", type=["wav", "mp3", "m4a", "ogg", "webm"])
 src = recorded or uploaded
 audio = src.getvalue() if src else None
 audio_type = (getattr(src, "type", None) or "audio/wav") if src else None
@@ -139,11 +162,27 @@ consent = st.checkbox("This clip is used for processing through Streamlit and th
 q = ss.quota
 left = q["left"] if q else None
 done = ss.result is not None
-blocked = (audio is None) or (not consent) or (left is not None and left <= 0) or (not API)
+MAX_BYTES = 15 * 1024 * 1024
 clicked = st.button("✓ Cleaned" if done else "Clean my speech", key="clean_done" if done else "clean",
-                    use_container_width=True, disabled=blocked and not done)
-st.caption("The first clean can take up to about 5 minutes while the GPU starts up. After that, each clean takes about 20 seconds.")
+                    use_container_width=True)
+why = None
 if clicked and not done:
+    if audio is None:
+        why = "Please record or upload a clip first."
+    elif len(audio) > MAX_BYTES:
+        why = "This file is over 15 MB. A 30-second clip is usually 1 to 5 MB."
+    elif not consent:
+        why = "Please tick the box above to agree before cleaning."
+    elif not API:
+        why = "The server isn't set up yet."
+    elif left is not None and left <= 0:
+        why = ("You've used your 3 cleans for today. Come back after midnight (Sydney time)."
+               if (q or {}).get("total_left", 1) > 0 else
+               "The demo has reached its 20 cleans for today. Come back after midnight (Sydney time).")
+if why:
+    st.markdown(f'<div class="why">{why}</div>', unsafe_allow_html=True)
+st.caption("The first clean can take up to about 5 minutes while the GPU starts up. After that, each clean takes about 20 seconds.")
+if clicked and not done and not why:
     res = clean(audio)
     if res:
         ss.result = res
@@ -161,10 +200,10 @@ else:
 
 st.divider()
 a1, a2 = st.columns(2)
-a1.markdown("**Original**")
+a1.markdown("**Hear your original speech**")
 if audio:
     a1.audio(audio, format=audio_type)  # played as recorded/uploaded, no conversion
-a2.markdown("**Edited**")
+a2.markdown("**Hear your refined speech**")
 if ss.result:
     a2.audio(base64.b64decode(ss.result["edited_wav_b64"]), format="audio/wav")
 

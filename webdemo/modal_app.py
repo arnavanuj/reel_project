@@ -276,7 +276,7 @@ def api():
         if job.mode not in ("clean", "correct", "transcribe"):
             raise HTTPException(400, "bad mode")
         audio = base64.b64decode(job.audio_b64)
-        if len(audio) > 12_000_000:
+        if len(audio) > 16_000_000:
             raise HTTPException(413, "file too large")
         day = _today()
         kv, kt = f"v:{day}:{visitor}", f"t:{day}"
