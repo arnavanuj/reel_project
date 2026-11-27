@@ -1,0 +1,14 @@
+# never commit audio, outputs or secrets
+*.wav
+*.m4a
+*.mp3
+*.ogg
+*.webm
+clips/
+*_insert/
+*_complete/
+venv/
+__pycache__/
+.env
+.streamlit/secrets.toml
+*.toml

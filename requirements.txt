@@ -1,0 +1,13 @@
+# Tested 2026-11-27 on Linux, Python 3.13, CPU only (4 cores, 16 GB RAM).
+torch==2.8.0          # pinned by whisperx
+torchaudio==2.8.0
+whisperx==3.8.6       # forced alignment for exact word timing
+datasets>=3,<5        # datasets 5 needs a newer huggingface_hub than whisperx allows
+f5-tts==1.1.22
+faster-whisper==1.2.1
+av==15.1.0          # av 19 breaks faster-whisper's audio loader
+librosa==1.0.1
+soundfile==0.14.0
+numpy==2.5.5
+scipy==1.18.1
+matplotlib==3.11.2
