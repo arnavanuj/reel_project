@@ -1,4 +1,4 @@
-# Voice Edit
+# Refine My Speech
 
 Clean up a short spoken recording **in the speaker's own voice**. Voice Edit removes fillers, false starts
 and abandoned fragments, completes broken sentences with a few words spoken in a cloned copy of the
@@ -42,8 +42,8 @@ venv/bin/python complete_speech.py clip.wav --plan plan.json     # renders an ed
 
 ## Web demo
 
-**Backend (Modal).** The API checks a shared key and the daily limits (50 requests a day in total,
-5 per visitor, reset at midnight Australia/Sydney), then runs the pipeline on one L4 GPU that scales to zero.
+**Backend (Modal).** The API checks a shared key and the daily limits (20 requests a day in total,
+3 per visitor, reset at midnight Australia/Sydney), then runs the pipeline on one L4 GPU that scales to zero. Modal needs a payment method on file for GPUs; usage comes out of the monthly free credit first.
 Audio is processed in a temp folder and deleted before the response; nothing is stored.
 
 ```bash

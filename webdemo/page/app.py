@@ -1,44 +1,56 @@
 """
-Voice Edit: Streamlit front end (Hugging Face Space). All processing happens on the Modal backend.
+Refine My Speech: Streamlit page (Streamlit Community Cloud). All processing happens on the Modal backend.
 
-Audio stays in this browser session until the visitor presses Clean. Nothing is written to disk here
-or on the backend. The visitor id sent to the backend is a keyed hash of the IP address, so no
-personal detail leaves this page.
+The recording stays in this browser session until the visitor presses Clean. It is passed to Modal,
+processed and discarded; nothing is stored here or there. The visitor id sent to the backend is a
+keyed hash of the IP address, so no personal detail leaves this page.
 
-Space secrets: MODAL_API_URL, DEMO_KEY, VISITOR_SALT.
+Secrets (Streamlit settings): MODAL_API_URL, DEMO_KEY, VISITOR_SALT.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
-import html
-import json
 import os
+import threading
+import time
 
 import requests
 import streamlit as st
 
-API = os.environ.get("MODAL_API_URL", "").rstrip("/")
-KEY = os.environ.get("DEMO_KEY", "")
-SALT = os.environ.get("VISITOR_SALT", "change-me")
+st.set_page_config(page_title="Refine My Speech", page_icon="🎙️", layout="centered")
 
-st.set_page_config(page_title="Voice Edit", page_icon="🎙️", layout="centered")
 
-RED, GREEN, GREY = "#d93025", "#1e8e3e", "#9aa0a6"
+def setting(name: str, default: str = "") -> str:
+    try:
+        if name in st.secrets:
+            return str(st.secrets[name])
+    except Exception:  # no secrets file (e.g. local run)
+        pass
+    return os.environ.get(name, default)
+
+
+API = setting("MODAL_API_URL").rstrip("/")
+KEY = setting("DEMO_KEY")
+SALT = setting("VISITOR_SALT", "change-me")
+
+RED, GREEN, GREY, INK = "#c5221f", "#137333", "#9aa0a6", "#111111"
 st.markdown(f"""
 <style>
-.block-container {{max-width: 760px; padding-top: 2rem;}}
-.st-key-clean button {{background:{RED}; color:white; border:none; font-weight:600; font-size:1.1rem; padding:0.7rem 0;}}
-.st-key-clean button:hover {{background:#b3261e; color:white;}}
-.st-key-clean_done button {{background:{GREEN}; color:white; border:none; font-weight:600; font-size:1.1rem; padding:0.7rem 0;}}
-.st-key-clean button:disabled, .st-key-clean_done button:disabled {{background:{GREY}; color:white;}}
-.st-key-rec [data-testid="stAudioInput"] {{border:2px solid {RED}; border-radius:12px;}}
-.st-key-rec button {{color:{RED} !important;}}
+html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {{background:#ffffff !important; color:{INK} !important;}}
+.stApp p, .stApp label, .stApp span, .stApp h1, .stApp h2 {{color:{INK};}}
+[data-testid="stAppViewContainer"] {{overflow-y:auto;}}
+.block-container {{max-width: 760px; padding-top: 2rem; padding-bottom: 2rem;}}
+.st-key-clean button {{background:{RED} !important; border:none; font-weight:700; font-size:1.1rem; padding:0.7rem 0;}}
+.st-key-clean button p {{color:#fff !important;}}
+.st-key-clean button:hover {{background:#a50e0e !important;}}
+.st-key-clean button:disabled {{background:{GREY} !important;}}
+.st-key-clean_done button {{background:{GREEN} !important; border:none; font-weight:700; font-size:1.1rem; padding:0.7rem 0;}}
+.st-key-clean_done button p {{color:#fff !important;}}
+.st-key-rec [data-testid="stAudioInput"] {{border:2px solid {RED}; border-radius:12px; background:#fff;}}
 .st-key-rec svg {{fill:{RED}; color:{RED};}}
-.added {{background:#fff3b0; color:#202124; border-radius:3px; padding:0 2px; font-weight:600;}}
-.cleaned {{font-size:1.15rem; line-height:1.7; padding:0.8rem 1rem; border:1px solid #dadce0; border-radius:10px;}}
-.quota {{text-align:center; color:#5f6368; font-size:0.95rem;}}
+.quota {{text-align:center; color:#3c4043; font-size:0.95rem;}}
 </style>""", unsafe_allow_html=True)
 
 
@@ -50,7 +62,7 @@ def visitor_id() -> str:
 
 HEADERS = {"X-Demo-Key": KEY, "X-Visitor": visitor_id()}
 ss = st.session_state
-for k, v in {"result": None, "accepted": False, "correcting": False, "quota": None, "src": None}.items():
+for k, v in {"result": None, "quota": None, "src": None}.items():
     ss.setdefault(k, v)
 
 
@@ -63,15 +75,36 @@ def get_quota():
         ss.quota = None
 
 
-def call(mode: str, audio: bytes, **extra) -> dict | None:
-    body = {"mode": mode, "audio_b64": base64.b64encode(audio).decode(), **extra}
-    try:
-        r = requests.post(f"{API}/run", headers=HEADERS, json=body, timeout=330)
-    except requests.RequestException:
+def clean(audio: bytes) -> dict | None:
+    """Send the clip and show a progress bar while the server works."""
+    box = {}
+
+    def work():
+        try:
+            box["r"] = requests.post(f"{API}/run", headers=HEADERS, timeout=330,
+                                     json={"mode": "clean", "audio_b64": base64.b64encode(audio).decode()})
+        except requests.RequestException as e:
+            box["e"] = e
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    bar = st.progress(0, text="Uploading your clip...")
+    steps = [(5, "Waking up the server..."), (20, "Listening to your speech..."), (35, "Finding fillers and false starts..."),
+             (55, "Voicing missing words in your voice..."), (75, "Smoothing the joins..."), (90, "Almost done...")]
+    start = time.time()
+    while t.is_alive():
+        el = time.time() - start
+        pct = min(95, int(el / 90 * 100))  # paced for ~90 s, holds at 95 % until the answer arrives
+        label = next((txt for s, txt in reversed(steps) if el >= s), "Uploading your clip...")
+        bar.progress(pct, text=label)
+        time.sleep(0.5)
+    bar.empty()
+    if "e" in box:
         st.error("The server didn't answer. Please try again in a minute.")
         return None
+    r = box["r"]
     if r.status_code == 429:
-        ss.quota = {"left": 0, "limit": 5, "total_left": 0}
+        ss.quota = {"left": 0, "limit": (ss.quota or {}).get("limit", 3), "total_left": 0}
         st.error(r.json().get("detail", "Daily limit reached."))
         return None
     if not r.ok:
@@ -86,37 +119,32 @@ def call(mode: str, audio: bytes, **extra) -> dict | None:
     return res
 
 
-if ss.quota is None:
+if ss.quota is None and API:
     get_quota()
 
-# ---------------- header ----------------
-st.markdown("## Voice Edit")
-st.caption("Record up to 30 seconds. Voice Edit removes fillers and false starts, finishes broken sentences "
-           "in your own voice, and gives the cleaned recording back.")
+st.markdown("## Refine My Speech")
 
-# ---------------- record ----------------
 with st.container(key="rec"):
-    recorded = st.audio_input("● Record (30 seconds max)", key="mic")
-uploaded = st.file_uploader("or upload a file", type=["wav", "mp3", "m4a", "ogg", "webm"], label_visibility="visible")
+    recorded = st.audio_input("● Record", key="mic")
+uploaded = st.file_uploader("or upload a file", type=["wav", "mp3", "m4a", "ogg", "webm"])
 src = recorded or uploaded
 audio = src.getvalue() if src else None
+audio_type = (getattr(src, "type", None) or "audio/wav") if src else None
 sig = hashlib.sha1(audio).hexdigest() if audio else None
 if sig != ss.src:  # new recording: start over
-    ss.src, ss.result, ss.accepted, ss.correcting = sig, None, False, False
-    ss.pop("fix_box", None)
+    ss.src, ss.result = sig, None
 
-consent = st.checkbox("This is my own voice, and I agree to it being processed and cloned to make this edit. "
-                      "Nothing is stored after processing.")
+consent = st.checkbox("This clip is used only for processing. It is passed through Streamlit and Modal, "
+                      "then discarded. Nothing is stored.")
 
 q = ss.quota
 left = q["left"] if q else None
 done = ss.result is not None
-disabled = (audio is None) or (not consent) or (left is not None and left <= 0) or (not API)
-label = "✓ Cleaned" if done else "Clean my speech"
-clicked = st.button(label, key="clean_done" if done else "clean", use_container_width=True, disabled=disabled and not done)
+blocked = (audio is None) or (not consent) or (left is not None and left <= 0) or (not API)
+clicked = st.button("✓ Cleaned" if done else "Clean my speech", key="clean_done" if done else "clean",
+                    use_container_width=True, disabled=blocked and not done)
 if clicked and not done:
-    with st.spinner("Cleaning your speech. This takes about a minute, a little longer if the server is waking up."):
-        res = call("clean", audio)
+    res = clean(audio)
     if res:
         ss.result = res
         st.rerun()
@@ -126,77 +154,18 @@ if not API:
 elif q is None:
     st.markdown('<div class="quota">Couldn\'t check today\'s limit.</div>', unsafe_allow_html=True)
 elif left <= 0:
-    msg = "You've used your 5 cleans for today." if q.get("total_left", 1) > 0 else "The demo has reached its limit for today."
+    msg = "You've used your cleans for today." if q.get("total_left", 1) > 0 else "The demo has reached its limit for today."
     st.markdown(f'<div class="quota">{msg} Come back after midnight (Sydney time).</div>', unsafe_allow_html=True)
 else:
     st.markdown(f'<div class="quota">{left} of {q["limit"]} left today</div>', unsafe_allow_html=True)
 
-# ---------------- review ----------------
-st.divider()
-res = ss.result
-st.markdown("**Cleaned text**")
-if res:
-    text = " ".join(f'<span class="added">{html.escape(p["text"])}</span>' if p["added"] else html.escape(p["text"])
-                    for p in res["pieces"])
-    st.markdown(f'<div class="cleaned">{text}</div>', unsafe_allow_html=True)
-    st.caption("Highlighted words are spoken in your cloned voice. Everything else is your real recording.")
-else:
-    st.markdown('<div class="cleaned" style="color:#9aa0a6">Your cleaned text will appear here.</div>', unsafe_allow_html=True)
-
-c1, c2 = st.columns(2)
-if c1.button("Accept", use_container_width=True, disabled=not res or ss.accepted):
-    ss.accepted, ss.correcting = True, False
-    st.rerun()
-if c2.button("Correct", use_container_width=True, disabled=not res or ss.accepted):
-    ss.correcting = True
-
-if res and ss.accepted:
-    st.success("Accepted. Download your edited recording below.")
-
-if res and ss.correcting and not ss.accepted:
-    st.caption("Say or type the text the way you want it. Words you remove are cut from your recording; "
-               "new words are spoken in your cloned voice. A correction uses one of today's requests.")
-    plain = " ".join(p["text"] for p in res["pieces"])
-    dictated = st.audio_input("Dictate the corrected text", key="dictate")
-    if dictated and st.button("Use my dictation", disabled=(left or 0) <= 0):
-        with st.spinner("Listening..."):
-            d = call("transcribe", dictated.getvalue())
-        if d:
-            ss["fix_box"] = d["text"]
-    ss.setdefault("fix_box", plain)
-    wanted = st.text_area("Corrected text", key="fix_box", height=120)
-    if st.button("Apply correction", type="primary", disabled=(left or 0) <= 0 or not wanted.strip()):
-        with st.spinner("Re-making the audio..."):
-            r2 = call("correct", audio, words=res["words"], corrected=wanted)
-        if r2:
-            ss.result, ss.correcting = r2, False
-            ss.pop("fix_box", None)
-            st.rerun()
-
-# ---------------- listen + download ----------------
 st.divider()
 a1, a2 = st.columns(2)
 a1.markdown("**Original**")
 if audio:
-    a1.audio(audio)
+    a1.audio(audio, format=audio_type)  # played as recorded/uploaded, no conversion
 a2.markdown("**Edited**")
-edited = base64.b64decode(res["edited_wav_b64"]) if res else None
-if edited:
-    a2.audio(edited, format="audio/wav")
+if ss.result:
+    a2.audio(base64.b64decode(ss.result["edited_wav_b64"]), format="audio/wav")
 
-changes = None
-if res:
-    changes = json.dumps({"original_text": res["original_text"],
-                          "edited_text": " ".join(p["text"] for p in res["pieces"]),
-                          "changes": res["changes"], "plan": res["plan"], "timing": res["timing"]}, indent=1)
-d1, d2 = st.columns(2)
-d1.download_button("Download WAV", data=edited or b"", file_name="voice_edit.wav", mime="audio/wav",
-                   use_container_width=True, disabled=not res)
-d2.download_button("Changes", data=changes or "", file_name="voice_edit_changes.json", mime="application/json",
-                   use_container_width=True, disabled=not res)
-if res:
-    with st.expander("What changed"):
-        for line in res["changes"]:
-            st.write("• " + line)
-
-st.caption("Demo for testing only. Clone only your own voice. Voice model: F5-TTS (non-commercial licence).")
+st.caption("Demo for testing only. Use only your own voice.")

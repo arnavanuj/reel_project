@@ -26,8 +26,8 @@ PROTO = HERE.parent  # speech-prototype/
 APP_NAME = "voice-edit-demo"
 PLANNER_MODEL = os.environ.get("PLANNER_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 WHISPER_MODEL = "small.en"
-PER_VISITOR = int(os.environ.get("DAILY_PER_VISITOR", "5"))
-TOTAL_PER_DAY = int(os.environ.get("DAILY_TOTAL", "50"))
+PER_VISITOR = int(os.environ.get("DAILY_PER_VISITOR", "3"))
+TOTAL_PER_DAY = int(os.environ.get("DAILY_TOTAL", "20"))
 MAX_SECONDS = 35  # 30 s product limit plus a little slack for the recorder
 
 app = modal.App(APP_NAME)
